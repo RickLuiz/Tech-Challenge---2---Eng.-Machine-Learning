@@ -2,30 +2,40 @@ import json
 import boto3
 import logging
 import time
+import os
 
-# Configuração de logs para monitoramento via CloudWatch
+# Configuração de logs
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+# --- LÓGICA DE AMBIENTE (LOCAL VS LAMBDA) ---
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+    logger.info("✅ Arquivo .env carregado localmente.")
+except ImportError:
+    logger.info("ℹ️ Usando variáveis de ambiente do sistema (Lambda).")
+
+# --- CONFIGURAÇÕES VIA VARIÁVEIS DE AMBIENTE ---
+# No VS Code, coloque estas chaves no seu .env. Na Lambda, coloque em 'Configuration'
+GLUE_JOB_NAME = os.getenv('GLUE_JOB_NAME')
+DATABASE_NAME = os.getenv('DATABASE_NAME')
+TABLE_NAME = os.getenv('TABLE_NAME')
+ATHENA_OUTPUT = os.getenv('ATHENA_OUTPUT')
+AWS_REGION = os.getenv('AWS_REGION')
+WORKGROUP = os.getenv('WORKGROUP')
+
 def lambda_handler(event, context):
-    glue = boto3.client('glue')
-    athena = boto3.client('athena')
-    
-    # --- CONFIGURAÇÕES (Ajuste conforme seu ambiente) ---
-    GLUE_JOB_NAME = 'etl-b3' 
-    DATABASE_NAME = 'db_b3'
-    TABLE_NAME = 'raw'
-    
-    # Certifique-se de que este bucket existe e a Lambda tem acesso S3
-    ATHENA_OUTPUT = 's3://b3-datalake-raw-henrique/querys_athena/' 
-    
-    # O WorkGroup 'primary' é o padrão da AWS, mas deve estar habilitado
-    WORKGROUP = 'primary'
+    # Inicializa os clientes com a região correta
+    # Para o VS Code, ele usará as credenciais do 'aws configure'
+    session = boto3.Session(region_name=AWS_REGION)
+    glue = session.client('glue')
+    athena = session.client('athena')
 
     try:
         # 1. ACIONAR O MSCK REPAIR TABLE
-        # Isso sincroniza as partições do S3 com o Data Catalog
-        logger.info(f"🔄 Sincronizando partições da tabela {TABLE_NAME} no Workgroup {WORKGROUP}...")
+        # Essencial para o Glue "enxergar" as novas pastas/datas que a ingestão criou no S3
+        logger.info(f"🔄 Sincronizando partições da tabela {TABLE_NAME}...")
         
         repair_query = f"MSCK REPAIR TABLE {TABLE_NAME}"
         
@@ -39,11 +49,10 @@ def lambda_handler(event, context):
         query_execution_id = athena_response['QueryExecutionId']
         logger.info(f"✅ Query de Repair enviada. ExecutionID: {query_execution_id}")
         
-        # Aguarda 5 segundos para o Athena processar a atualização dos metadados
-        # antes do Job do Glue tentar ler a tabela.
+        # Aguarda um tempo para os metadados serem atualizados no Data Catalog
         time.sleep(5) 
 
-        # 2. DISPARAR O GLUE JOB (Requisito do Tech Challenge)
+        # 2. DISPARAR O GLUE JOB
         logger.info(f"🚀 Disparando o Glue Job: {GLUE_JOB_NAME}...")
         
         glue_response = glue.start_job_run(
@@ -63,12 +72,13 @@ def lambda_handler(event, context):
         }
         
     except Exception as e:
-        # Log detalhado do erro para facilitar o debug no CloudWatch
         logger.error(f"❌ Erro crítico no pipeline: {str(e)}")
         return {
             'statusCode': 500,
-            'body': json.dumps({
-                'erro': str(e),
-                'ajuda': 'Verifique se a Role da Lambda possui permissão ao Athena, Glue e ao bucket de logs S3.'
-            })
+            'body': json.dumps({'erro': str(e)})
         }
+
+# Para rodar no VS Code (teste local)
+if __name__ == "__main__":
+    print("Iniciando teste local do disparador...")
+    lambda_handler(None, None)
